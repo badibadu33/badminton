@@ -72,6 +72,7 @@ input:focus,select:focus,button:focus-visible{outline:2px solid var(--g);outline
 .result .big{font-size:32px;font-weight:800;color:var(--g);line-height:1.1;letter-spacing:-.02em}
 .bk{display:grid;grid-template-columns:1fr auto;gap:2px 10px;font-size:13.5px;margin-top:10px}
 .bk span:nth-child(even){text-align:right;font-variant-numeric:tabular-nums}
+.bk .g{color:var(--mute);font-size:12.5px}
 .bk .t{font-weight:700;border-top:1px solid rgba(15,122,74,.25);padding-top:4px;margin-top:2px}
 .hint{font-size:12px;color:var(--mute);margin-top:6px}
 .chk{display:flex;gap:8px;align-items:center;font-size:13.5px;margin-top:12px;font-weight:500;color:var(--ink)}
@@ -115,6 +116,8 @@ table.st td small{color:var(--mute);white-space:nowrap}
 .line{border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px;background:#fbfdfc}
 .lg{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}
 .lg .wide{grid-column:1/-1}
+.pp.sm{padding:4px 10px;font-size:13px}
+.lu{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .lh{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
 .lh label{margin:0}
 .ctg{display:flex;align-items:center;gap:8px;background:none;border:0;padding:0;font:inherit;font-weight:700;color:inherit;cursor:pointer;text-align:left}
@@ -208,6 +211,9 @@ body.viewer .owner-only{display:none!important}
 }
 .gsel{width:auto;max-width:100%;border:1px solid var(--line);border-radius:99px;padding:7px 12px;font:inherit;font-size:13px;font-weight:600;background:#fff;color:var(--ink);cursor:pointer}
 .gsel.on{background:var(--g);border-color:var(--g);color:#fff}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:92px;z-index:80;max-width:calc(100vw - 24px);background:#12241b;color:#fff;padding:11px 16px;border-radius:12px;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.28);text-align:center}
+.toast.bad{background:var(--red)}
+@media(min-width:761px){.toast{bottom:28px}}
 </style>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -309,6 +315,7 @@ body.viewer .owner-only{display:none!important}
   <p class="foot" id="foot">Thêm vào màn hình chính để mở nhanh. iPhone: mở bằng Safari, bấm Chia sẻ rồi chọn "Thêm vào MH chính". Android: bấm dấu ⋮ rồi chọn "Cài đặt ứng dụng".</p>
 
 </div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <div id="msBack" class="ms-back" hidden></div>
 <div id="msPanel" class="ms-p" role="dialog" aria-label="Chọn tháng" hidden></div>
 
@@ -341,7 +348,7 @@ let db = null, sessions = [], editingId = null, players = [], guests = [], lines
 let armDel = null, armTimer = null, loaded = false;
 const num = id => Math.max(0, parseFloat($(id).value) || 0);
 const lineCost = l => (+l.shuttles || 0) * ((+l.tubePrice || 0) / Math.max(1, +l.tubeSize || 12));
-const newLine = () => ({ who: '', shuttles: '', tubePrice: defaultTube.price, tubeSize: defaultTube.size });
+const newLine = () => ({ who: '', shuttles: '', tubePrice: defaultTube.price, tubeSize: defaultTube.size, users: null });
 
 // Tính tiền 1 buổi. Hỗ trợ cả định dạng cũ (1 ống cầu; giờ × giá/giờ).
 function calc(s) {
@@ -350,27 +357,49 @@ function calc(s) {
   if (s.shuttleLines) { shuttle = s.shuttleLines.reduce((a,l) => a + lineCost(l), 0); qty = s.shuttleLines.reduce((a,l) => a + (+l.shuttles||0), 0); }
   else { qty = s.shuttles || 0; shuttle = qty * (s.tubePrice !== undefined ? s.tubePrice / (s.tubeSize || 12) : (s.shuttlePrice || 0)); }
   const total = court + shuttle;
-  const n = (s.players && s.players.length) || s.count || 0;
+  const pl = s.players || [];
+  const n = pl.length || s.count || 0;
+  const rnd = x => s.round ? Math.ceil(x / 1000 - 1e-9) * 1000 : Math.round(x);
   const raw = n ? total / n : 0;
-  const per = s.round ? Math.ceil(raw / 1000 - 1e-9) * 1000 : Math.round(raw);
-  return { court, qty, unit: qty ? shuttle / qty : 0, shuttle, total, n, per, surplus: per * n - total };
+  const perOf = {};
+  if (pl.length) {
+    const base = court / pl.length, extra = {};
+    (s.shuttleLines || []).forEach(l => {
+      const u = Array.isArray(l.users) ? l.users.filter(x => pl.includes(x)) : [];
+      const who = u.length ? u : pl, each = lineCost(l) / who.length;
+      who.forEach(x => { extra[x] = (extra[x] || 0) + each; });
+    });
+    if (!s.shuttleLines) { const e = shuttle / pl.length; pl.forEach(x => { extra[x] = e; }); }
+    pl.forEach(x => { perOf[x] = rnd(base + (extra[x] || 0)); });
+  }
+  const vals = Object.values(perOf), min = vals.length ? Math.min(...vals) : rnd(raw), max = vals.length ? Math.max(...vals) : min;
+  const paySum = vals.length ? vals.reduce((a, b) => a + b, 0) : rnd(raw) * n;
+  const groups = []; // [{amount, names}] tăng dần theo số tiền
+  pl.forEach(x => { const g = groups.find(g => g.amount === perOf[x]); if (g) g.names.push(x); else groups.push({ amount: perOf[x], names: [x] }); });
+  groups.sort((a, b) => a.amount - b.amount);
+  return { court, qty, unit: qty ? shuttle / qty : 0, shuttle, total, n, per: min, min, max, perOf, groups, surplus: paySum - total };
 }
+const perText = c => c.min === c.max ? fmt(c.min) : fmt(c.min) + '–' + fmt(c.max);
 
+const allPl = () => PLAYERS.filter(p => players.includes(p)).concat(guests);
 function formState() {
   return { court: Math.round(num('court')),
-    shuttleLines: lines.filter(l => +l.shuttles > 0).map(l => ({ who: l.who || '', shuttles: +l.shuttles, tubePrice: +l.tubePrice || 0, tubeSize: Math.max(1, Math.floor(+l.tubeSize) || 12) })),
-    round: $('round').checked, players: PLAYERS.filter(p => players.includes(p)).concat(guests) };
+    shuttleLines: lines.filter(l => +l.shuttles > 0).map(l => { const o = { who: l.who || '', shuttles: +l.shuttles, tubePrice: +l.tubePrice || 0, tubeSize: Math.max(1, Math.floor(+l.tubeSize) || 12) };
+      const all = allPl(), u = Array.isArray(l.users) ? all.filter(x => l.users.includes(x)) : null;
+      if (u && u.length < all.length) o.users = u; return o; }),
+    round: $('round').checked, players: allPl() };
 }
 
 function renderResult() {
   const s = formState(), c = calc(s);
-  $('per').textContent = c.n ? fmt(c.per) : '—';
+  $('per').textContent = c.n ? (c.min === c.max ? fmt(c.min) : fmt(c.min) + ' – ' + fmt(c.max)) : '—';
   const rows = [
     ['Tiền sân', fmt(c.court)],
     ['Tiền cầu ('+c.qty+' quả)', fmt(c.shuttle)],
     ['Tổng chi phí', fmt(c.total), 't'],
     ['Số người chơi', String(c.n)]
   ];
+  if (c.groups.length > 1) c.groups.forEach(g => rows.push([g.names.length + ' người: ' + g.names.join(', '), fmt(g.amount), 'g']));
   if (s.round && c.surplus > 0) rows.push(['Phần dư do làm tròn', fmt(c.surplus)]);
   if (c.court) rows.push(['Hoàn lại cho '+PAYER+' (tiền sân)', fmt(c.court)]);
   const adv = {};
@@ -404,6 +433,8 @@ function renderLines() {
   $('lines').innerHTML = lines.map((l,i) => '<div class="line"><div class="lg">'
     + '<div class="wide"><label>Người ứng tiền / cho dùng cầu</label><select data-li="'+i+'" data-f="who"><option value="">Không ai (cầu chung)</option>'
     + who.map(w => '<option value="'+esc(w)+'"'+(l.who===w?' selected':'')+'>'+esc(w)+'</option>').join('')+'</select></div>'
+    + '<div class="wide"><label>Ai dùng cầu này?'+(l.users ? ' <button type="button" class="lnk" data-luall="'+i+'">Chọn tất cả</button>' : '')+'</label><div class="lu">'
+    + (allPl().length > 1 ? allPl().map(w => '<button type="button" class="pp sm" aria-pressed="'+(!l.users || l.users.includes(w))+'" data-lu="'+i+'" data-u="'+esc(w)+'">'+esc(w)+'</button>').join('') : '<span class="hint" style="margin:0">Chọn người chơi trước.</span>')+'</div></div>'
     + '<div><label>Số quả đã dùng</label><input type="number" min="0" step="1" inputmode="numeric" data-li="'+i+'" data-f="shuttles" value="'+esc(l.shuttles)+'" placeholder="0"></div>'
     + '<div><label>Giá ống (đ)</label><input type="number" min="0" step="1000" inputmode="numeric" data-li="'+i+'" data-f="tubePrice" value="'+esc(l.tubePrice)+'" placeholder="VD: 264000"></div>'
     + '<div><label>Số quả / ống</label><input type="number" min="1" step="1" inputmode="numeric" data-li="'+i+'" data-f="tubeSize" value="'+esc(l.tubeSize)+'"></div>'
@@ -555,6 +586,8 @@ document.addEventListener('change', e => {
   if (e.target.id === 'meGuest') { if (!e.target.value) return; me = { name: e.target.value, guest: true }; saveMe(); renderMe(); }
   else if (e.target.id === 'perGuest') { perSel = e.target.value || null; renderPer(); }
 });
+let toastTimer = null;
+function toast(msg, bad) { const t = $('toast'); t.textContent = msg; t.className = 'toast' + (bad ? ' bad' : ''); t.hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 7000); }
 function renderClaims() {
   const box = $('claimBox');
   const items = !isOwner ? [] : claims.map(c => {
@@ -605,7 +638,7 @@ function courtText(s) {
 
 function advText(s) {
   const parts = ['Sân do '+PAYER+' trả: '+fmt(calc(s).court)];
-  (s.shuttleLines||[]).filter(l => l.who && l.shuttles).forEach(l => parts.push('Cầu của '+l.who+': '+l.shuttles+' quả, '+fmt(lineCost(l))));
+  (s.shuttleLines||[]).filter(l => l.who && l.shuttles).forEach(l => parts.push('Cầu của '+l.who+': '+l.shuttles+' quả, '+fmt(lineCost(l))+(l.users && l.users.length ? ' (cho '+l.users.join(', ')+')' : '')));
   return parts.join(' · ');
 }
 
@@ -616,7 +649,7 @@ function settle(s) {
   const c = calc(s), paid = s.paid || [], rows = {};
   const row = n => rows[n] || (rows[n] = { name: n, att: false, per: 0, adv: 0 });
   row(PAYER);
-  (s.players || []).forEach(p => { const r = row(p); r.att = true; r.per = c.per; });
+  (s.players || []).forEach(p => { const r = row(p); r.att = true; r.per = c.perOf[p]; });
   if (c.court) row(PAYER).adv += c.court;
   (s.shuttleLines || []).forEach(l => { if (l.who) row(l.who).adv += lineCost(l); });
   const list = Object.values(rows);
@@ -673,7 +706,8 @@ function renderList() {
       +(s.note?'<div class="meta" style="margin-top:0"><b>'+esc(s.note)+'</b></div>':'')
       +'<div class="meta">'+esc(courtText(s))+' · '+c.qty+' quả cầu · '+c.n+' người</div>'
       +'<div class="meta" style="margin-top:-4px">'+esc(advText(s))+'</div>'
-      +'<div class="nums"><div><b>'+fmt(c.per)+'</b><small>mỗi người</small></div><div><b>'+fmt(c.total)+'</b><small>tổng chi phí</small></div>'
+      +(c.groups.length > 1 ? '<div class="meta" style="margin-top:-4px">'+c.groups.map(g => g.names.length+' người × '+fmt(g.amount)).join(' · ')+'</div>' : '')
+      +'<div class="nums"><div><b>'+perText(c)+'</b><small>mỗi người</small></div><div><b>'+fmt(c.total)+'</b><small>tổng chi phí</small></div>'
       +'<div><b>'+fmt(st.toCollect)+'</b><small>chờ thu</small></div>'
       +(st.toPay > 0.5 ? '<div><b>'+fmt(st.toPay)+'</b><small>chờ trả lại</small></div>' : '')+'</div>'
       + tb
@@ -681,7 +715,7 @@ function renderList() {
       +'<button type="button" class="btn d sm'+(armDel===s.id?' arm':'')+'" data-del="'+esc(s.id)+'">'+(armDel===s.id?'Bấm lần nữa để xoá':'Xoá')+'</button></div></div>';
     const all = st.done === st.debtors && st.toPay < 0.5;
     return '<div class="sess"><button type="button" class="sh" data-tg="'+esc(s.id)+'" aria-expanded="'+open+'" aria-controls="d-'+esc(s.id)+'">'
-      +'<span class="tt"><b>'+esc(fmtDateShort(s.date))+'</b><span class="ell">'+fmt(c.per)+'/người'+(s.note?' · '+esc(s.note):'')+'</span></span>'
+      +'<span class="tt"><b>'+esc(fmtDateShort(s.date))+'</b><span class="ell">'+perText(c)+'/người'+(s.note?' · '+esc(s.note):'')+'</span></span>'
       +'<span class="pill '+(all?'ok':'owe')+'">'+(all?'Đã xong':st.done+'/'+st.debtors+' đã chuyển')+'</span><span class="cv" aria-hidden="true">›</span></button>'
       + (open ? detail : '') + '</div>';
   }).join('');
@@ -751,6 +785,7 @@ $('save').onclick = async () => {
   if (!$('date').value) return setMsg('Chưa chọn ngày chơi.', true);
   if (!f.court) return setMsg('Chưa nhập tiền sân.', true);
   if (!f.players.length) return setMsg('Chưa chọn người chơi.', true);
+  if (f.shuttleLines.some(l => l.users && !l.users.length)) return setMsg('Mỗi dòng cầu cần ít nhất 1 người dùng.', true);
   if (f.shuttleLines.some(l => !l.tubePrice)) return setMsg('Chưa nhập giá ống cầu cho dòng có cầu đã dùng.', true);
   const old = sessions.find(s => s.id === editingId);
   // Buổi cũ nhập theo số sân 160k/240k: giữ nguyên nhãn đó nếu tiền sân không đổi.
@@ -856,8 +891,8 @@ document.addEventListener('click', async e => {
   if (t.dataset.per !== undefined) { perSel = t.dataset.per; renderPer(); return; }
   if (t.dataset.claim) {
     const sid = t.dataset.claim, name = t.dataset.p; t.disabled = true;
-    try { await db.doc('claims/' + claimKey(sid, name)).set({ sid, name, at: Date.now() }); }
-    catch (err) { t.disabled = false; ['perMsg', 'meMsg'].forEach(i => { const el = $(i); if (el) el.textContent = 'Chưa gửi được, thử lại sau.'; }); }
+    try { await db.doc('claims/' + claimKey(sid, name)).set({ sid, name, at: Date.now() }); toast('Đã gửi. Chờ chủ xác nhận.'); }
+    catch (err) { t.disabled = false; toast(err && err.code === 'permission-denied' ? 'Chưa gửi được: chủ cần cập nhật quyền Firestore Rules.' : 'Chưa gửi được, thử lại sau. (' + ((err && err.code) || 'lỗi mạng') + ')', true); }
     return;
   }
   if (t.dataset.cok || t.dataset.cno) {
@@ -866,7 +901,7 @@ document.addEventListener('click', async e => {
       const s = sessions.find(x => x.id === c.sid), cur = s ? (s.paid || []) : [];
       if (t.dataset.cok && s && !cur.includes(c.name)) await db.doc('sessions/' + s.id).update({ paid: cur.concat(c.name) });
       await db.doc('claims/' + c.id).delete();
-    } catch (err) { t.disabled = false; setBanner('Không cập nhật được, thử lại sau.'); }
+    } catch (err) { t.disabled = false; toast('Không cập nhật được: ' + ((err && err.code) || 'thử lại sau'), true); }
     return;
   }
   if (t.dataset.nav) {
@@ -902,14 +937,21 @@ document.addEventListener('click', async e => {
     const id = t.dataset.tg; if (openIds.has(id)) openIds.delete(id); else openIds.add(id); renderList();
   } else if (t.dataset.rg !== undefined) {
     const g = guests[+t.dataset.rg]; guests.splice(+t.dataset.rg, 1);
-    lines.forEach(l => { if (l.who === g) l.who = ''; }); renderChips();
+    lines.forEach(l => { if (l.who === g) l.who = ''; if (l.users) l.users = l.users.filter(x => x !== g); }); renderChips();
+  } else if (t.dataset.lu !== undefined) {
+    const l = lines[+t.dataset.lu], u = t.dataset.u, all = allPl();
+    const cur = l.users ? all.filter(x => l.users.includes(x)) : all.slice();
+    const next = cur.includes(u) ? cur.filter(x => x !== u) : cur.concat(u);
+    if (next.length) { l.users = next.length === all.length ? null : next; renderLines(); }
+  } else if (t.dataset.luall !== undefined) {
+    lines[+t.dataset.luall].users = null; renderLines();
   } else if (t.dataset.rmline !== undefined) {
     lines.splice(+t.dataset.rmline, 1); renderLines();
   } else if (t.dataset.edit) {
     const s = sessions.find(x => x.id === t.dataset.edit); if (!s) return;
     editingId = s.id;
     players = (s.players||[]).filter(p => PLAYERS.includes(p)); guests = (s.players||[]).filter(p => !PLAYERS.includes(p));
-    lines = s.shuttleLines ? s.shuttleLines.map(l => ({ who: l.who||'', shuttles: l.shuttles, tubePrice: l.tubePrice, tubeSize: l.tubeSize }))
+    lines = s.shuttleLines ? s.shuttleLines.map(l => ({ who: l.who||'', shuttles: l.shuttles, tubePrice: l.tubePrice, tubeSize: l.tubeSize, users: Array.isArray(l.users) ? l.users.slice() : null }))
       : (s.shuttles ? [{ who: '', shuttles: s.shuttles, tubePrice: s.tubePrice, tubeSize: s.tubeSize || 12 }] : []);
     if (!lines.length) lines = [newLine()];
     $('date').value = s.date; $('note').value = s.note||''; $('court').value = calc(s).court; $('round').checked = !!s.round;
